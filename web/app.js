@@ -3,6 +3,7 @@ const endpoint = sales ? '/api/sales/orders' : '/api/production/jobs';
 const el = (id) => document.getElementById(id);
 let current;
 let master;
+let overdueOnly = false;
 
 async function request(path, data) {
     const options = data === undefined ? {} : {
@@ -61,7 +62,8 @@ function run(action) {
 }
 
 async function refresh() {
-    const rows = await request(endpoint);
+    const path = !sales && overdueOnly ? endpoint + '?filter=outsourcing-overdue' : endpoint;
+    const rows = await request(path);
     table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期','詳細'], rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
@@ -99,6 +101,13 @@ run(async () => {
         options(el('deliver'), 'site', master.sites, 'label');
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bind(el('deliver'), data => request('/api/production/deliveries', {...data, job: current.id, request_key: crypto.randomUUID()}));
+        el('overdue-filter').onclick = run(async () => {
+            overdueOnly = !overdueOnly;
+            el('overdue-filter').setAttribute('aria-pressed', String(overdueOnly));
+            current = undefined;
+            el('detail').hidden = true;
+            await refresh();
+        });
     }
     await refresh();
 })();

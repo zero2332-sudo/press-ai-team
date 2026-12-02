@@ -10,6 +10,7 @@ import re
 import sqlite3
 import uuid
 import webbrowser
+from urllib.parse import parse_qs
 
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / 'company.sqlite'
@@ -80,27 +81,36 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({'error': 'DB処理に失敗しました'}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def read(self, db):
-        if self.path == '/api/master':
+        path, _, query_string = self.path.partition('?')
+        query = parse_qs(query_string)
+        if path == '/api/master':
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
                 'products': self.rows(db, 'SELECT id,name FROM products WHERE active=1 ORDER BY id'),
                 'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' AND active=1 ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
             }
-        if self.path == '/api/sales/orders':
+        if path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
-        if self.path == '/api/production/jobs':
+        if path == '/api/production/jobs':
+            # #58 外注の戻り遅れ(戻り予定日を過ぎて、まだ戻っていない)だけに絞り込む
+            overdue = ''
+            if query.get('filter') == ['outsourcing-overdue']:
+                overdue = """ WHERE EXISTS (
+                                  SELECT 1 FROM outsourcing o
+                                  WHERE o.job_id=j.id AND o.promised_on < date('now','localtime')
+                                    AND COALESCE(o.state,'') != 'returned')"""
             # #10 取消済みの注文を含む作業は「取消」で表示
             return self.rows(db, """SELECT j.id,j.number,j.title,j.owner_id,j.due_on,s.name AS owner,
                                     CASE WHEN EXISTS(SELECT 1 FROM job_lines jl JOIN order_lines l ON l.id=jl.line_id
                                          JOIN orders o ON o.id=l.order_id WHERE jl.job_id=j.id AND o.status='cancelled')
                                          THEN 'cancelled' ELSE j.status END AS status
-                                    FROM jobs j LEFT JOIN staff s ON s.id=j.owner_id ORDER BY j.id""")
-        if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
+                                    FROM jobs j LEFT JOIN staff s ON s.id=j.owner_id""" + overdue + ' ORDER BY j.id')
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)', path):
             return self.line_rows(db, ' WHERE d.order_id=? ORDER BY d.id,d.site_id',
                                   (int(match[1]),))
-        if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)', path):
             job_id = int(match[1])
             return self.line_rows(db, """ WHERE EXISTS (
                                           SELECT 1 FROM job_lines jl
