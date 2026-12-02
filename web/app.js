@@ -42,13 +42,38 @@ const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'
 
 async function show(row) {
     const items = await request(endpoint + '/' + row.id);
+    const inspections = sales ? [] : await request(endpoint + '/' + row.id + '/failed-inspections');
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
     table(el('lines'), ['明細','確定数','納品済','残数'], items.map(item =>
         [item.label, item.quantity, item.delivered, (item.quantity - item.delivered) || '未入力']));
     if (sales) el('confirm').disabled = row.status !== 'draft';
-    else options(el('deliver'), 'line', items, 'label');
+    else {
+        options(el('deliver'), 'line', items, 'label');
+        renderFailedInspections(inspections);
+    }
+}
+
+function textBlock(value) {
+    const block = document.createElement('div');
+    block.className = 'pre-wrap';
+    block.textContent = value || '—';
+    return block;
+}
+
+function renderFailedInspections(inspections) {
+    el('quality-section').hidden = inspections.length === 0;
+    const rows = inspections.flatMap(inspection => {
+        const findings = inspection.findings.length ? inspection.findings : [null];
+        return findings.map(finding => [
+            inspection.process, inspection.started_on, inspection.ended_on,
+            inspection.good_count, inspection.inspected, inspection.rejected,
+            finding ? textBlock(finding.finding) : '指摘なし',
+            finding ? textBlock(finding.resolution) : '—',
+        ]);
+    });
+    table(el('quality'), ['工程','実績開始','実績終了','良品数','検査数','不合格数','指摘','対応内容'], rows);
 }
 
 function run(action) {
