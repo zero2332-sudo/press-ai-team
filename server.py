@@ -4,6 +4,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import argparse
+from datetime import date
 import json
 import logging
 import re
@@ -36,6 +37,13 @@ SELECT d.id,d.label,d.order_id,d.site_id,s.label AS site,d.quantity,
                    AND sh.voided_at IS NULL{shipment_filter}),0) AS delivered
 FROM destinations d JOIN sites s ON s.id=d.site_id
 """
+
+def ensure_schema():
+    with closing(sqlite3.connect(DB.as_uri() + '?mode=rw', uri=True)) as db:
+        columns = {row[1] for row in db.execute('PRAGMA table_info(outsourcing)')}
+        if 'received_on' not in columns:
+            with db:
+                db.execute('ALTER TABLE outsourcing ADD COLUMN received_on TEXT')
 
 class Handler(SimpleHTTPRequestHandler):
     def query(self, db, sql, params=()):
@@ -116,6 +124,15 @@ class Handler(SimpleHTTPRequestHandler):
                                           SELECT 1 FROM job_lines jl
                                           WHERE jl.line_id=d.id AND jl.job_id=?)
                                           ORDER BY d.id,d.site_id""", (job_id,), job_id)
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/outsourcing', path):
+            # #57 外注の受領日を登録・確認する
+            job_id = int(match[1])
+            if not self.query(db, 'SELECT 1 FROM jobs WHERE id=?', (job_id,)).fetchone():
+                raise LookupError('作業指示が見つかりません')
+            return self.rows(db, """SELECT o.id,o.reference,o.ordered_on,o.promised_on,
+                                           o.state,o.received_on,v.name AS vendor
+                                    FROM outsourcing o LEFT JOIN vendors v ON v.id=o.vendor_id
+                                    WHERE o.job_id=? ORDER BY o.id""", (job_id,))
         raise LookupError('APIが見つかりません')
 
     def line_rows(self, db, where, params, job_id=None):
@@ -137,6 +154,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.confirm_order(db, int(match[1]))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/assign', self.path):
             return self.assign(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/production/outsourcing/(\d+)/receive', self.path):
+            return self.receive_outsourcing(db, int(match[1]), data)
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
         raise LookupError('APIが見つかりません')
@@ -187,6 +206,27 @@ class Handler(SimpleHTTPRequestHandler):
         self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,'in_progress'))
         return {'id': job}
 
+    def receive_outsourcing(self, db, outsourcing_id, data):
+        received_on = str(data.get('received_on', '')).strip()
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', received_on):
+            raise ValueError('受領日を入力してください')
+        try:
+            date.fromisoformat(received_on)
+        except ValueError as error:
+            raise ValueError('受領日が不正です') from error
+        updated = self.query(db, """UPDATE outsourcing
+                                    SET received_on=?,state='returned'
+                                    WHERE id=? AND received_on IS NULL
+                                      AND COALESCE(state,'')!='returned'""",
+                             (received_on, outsourcing_id))
+        if not updated.rowcount:
+            exists = self.query(db, 'SELECT 1 FROM outsourcing WHERE id=?',
+                                (outsourcing_id,)).fetchone()
+            if not exists:
+                raise LookupError('外注記録が見つかりません')
+            raise ValueError('この外注は受領登録済みです')
+        return {'id': outsourcing_id, 'received_on': received_on, 'state': 'returned'}
+
     def deliver(self, db, data):
         job = int(data.get('job', 0))
         line = int(data.get('line', 0))
@@ -234,6 +274,7 @@ def main():
     args = parser.parse_args()
     if not DB.is_file():
         parser.error('server.py と同じフォルダに company.sqlite が必要です')
+    ensure_schema()
     logging.basicConfig(filename=ROOT / 'sql.log', encoding='utf-8', level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(message)s')
     handler = partial(Handler, directory=str(ROOT / 'web'))
