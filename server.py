@@ -156,6 +156,12 @@ class Handler(SimpleHTTPRequestHandler):
         quantity = int(data.get('quantity', 0))
         if not self.query(db, 'SELECT 1 FROM job_lines WHERE job_id=? AND line_id=?', (job,line)).fetchone():
             raise ValueError('作業対象の明細を指定してください')
+        # #8 同じ登録が2回届いたら、最初の1件だけ
+        key = str(data.get('request_key', ''))
+        if key:
+            same = self.query(db, 'SELECT id FROM shipments WHERE request_key=?', (key,)).fetchone()
+            if same:
+                return {'id': same['id']}
         # #6 その注文のお客さまの住所だけ
         site = int(data.get('site', 0))
         if not self.query(db, """SELECT 1 FROM sites s JOIN orders o ON o.customer_id=s.customer_id
