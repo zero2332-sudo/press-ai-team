@@ -78,7 +78,15 @@ class Handler(SimpleHTTPRequestHandler):
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
         if self.path == '/api/production/jobs':
-            return self.rows(db, """SELECT j.*,s.name AS owner FROM jobs j
+            return self.rows(db, """SELECT j.*,s.name AS owner,
+                                           (SELECT COUNT(*) FROM quality_findings qf
+                                            JOIN quality_checks qc ON qc.id=qf.check_id
+                                            JOIN step_runs sr ON sr.id=qc.run_id
+                                            JOIN process_steps ps ON ps.id=sr.step_id
+                                            WHERE ps.job_id=j.id
+                                              AND (qf.resolution IS NULL OR TRIM(qf.resolution)=''))
+                                               AS unresolved_findings
+                                    FROM jobs j
                                     LEFT JOIN staff s ON s.id=j.owner_id ORDER BY j.id""")
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, LINES + ' WHERE l.order_id=? ORDER BY l.id', (int(match[1]),))
