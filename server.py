@@ -86,6 +86,12 @@ class Handler(SimpleHTTPRequestHandler):
                 'products': self.rows(db, 'SELECT id,name FROM products ORDER BY id'),
                 'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
+                'lots': self.rows(db, """SELECT il.id,il.lot_code,il.remaining,
+                                                m.name AS material_name,
+                                                (il.lot_code || ' - ' || m.name) AS name
+                                         FROM inventory_lots il
+                                         JOIN materials m ON m.id=il.material_id
+                                         ORDER BY il.id"""),
             }
         if self.path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
@@ -131,6 +137,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.confirm_order(db, int(match[1]))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/assign', self.path):
             return self.assign(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/reservations', self.path):
+            return self.reserve_material(db, int(match[1]), data)
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
         raise LookupError('APIが見つかりません')
@@ -191,6 +199,33 @@ class Handler(SimpleHTTPRequestHandler):
             raise LookupError('作業指示が見つかりません')
         self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,'in_progress'))
         return {'id': job}
+
+    def reserve_material(self, db, job, data):
+        if not self.query(db, 'SELECT 1 FROM jobs WHERE id=?', (job,)).fetchone():
+            raise LookupError('作業指示が見つかりません')
+        lot_id = int(data.get('lot', 0))
+        quantity = int(data.get('quantity', 0))
+        if quantity <= 0:
+            raise ValueError('取り置き数は1以上で指定してください')
+        lot = self.query(db, 'SELECT remaining FROM inventory_lots WHERE id=?', (lot_id,)).fetchone()
+        if not lot:
+            raise LookupError('入荷ロットが見つかりません')
+        allocated = self.query(db,
+                               'SELECT COALESCE(SUM(quantity),0) AS quantity FROM material_allocations WHERE lot_id=?',
+                               (lot_id,)).fetchone()['quantity']
+        if allocated + quantity > lot['remaining']:
+            available = lot['remaining'] - allocated
+            raise ValueError(f'取り置き可能数を超えています（ロット残数: {available}）')
+        existing = self.query(db,
+                              'SELECT quantity FROM material_allocations WHERE job_id=? AND lot_id=?',
+                              (job, lot_id)).fetchone()
+        if existing:
+            self.query(db, 'UPDATE material_allocations SET quantity=? WHERE job_id=? AND lot_id=?',
+                       (existing['quantity'] + quantity, job, lot_id))
+        else:
+            self.query(db, 'INSERT INTO material_allocations(job_id,lot_id,quantity) VALUES(?,?,?)',
+                       (job, lot_id, quantity))
+        return {'lot_id': lot_id, 'quantity': quantity}
 
     def deliver(self, db, data):
         job = int(data.get('job', 0))
