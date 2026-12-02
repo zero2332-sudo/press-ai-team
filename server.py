@@ -68,11 +68,30 @@ class Handler(SimpleHTTPRequestHandler):
 
     def read(self, db):
         if self.path == '/api/master':
+            customers = self.rows(db, """SELECT c.id,c.name,
+                                                ct.payment_days,ct.tax_mode
+                                         FROM customers c
+                                         LEFT JOIN customer_terms ct ON ct.customer_id=c.id
+                                         ORDER BY c.name""")
+            contacts = self.rows(db, """SELECT customer_id,name,email,role
+                                        FROM customer_contacts
+                                        ORDER BY id""")
+            for customer in customers:
+                customer['contacts'] = [
+                    contact for contact in contacts
+                    if contact['customer_id'] == customer['id']
+                ]
             return {
-                'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
+                'customers': customers,
                 'products': self.rows(db, 'SELECT id,name FROM products ORDER BY id'),
                 'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
+                'lots': self.rows(db, """SELECT il.id,il.lot_code,il.remaining,
+                                                m.name AS material_name,
+                                                (il.lot_code || ' - ' || m.name) AS name
+                                         FROM inventory_lots il
+                                         JOIN materials m ON m.id=il.material_id
+                                         ORDER BY il.id"""),
             }
         if self.path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
@@ -85,6 +104,24 @@ class Handler(SimpleHTTPRequestHandler):
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, LINES + """ JOIN job_lines jl ON jl.line_id=l.id
                                               WHERE jl.job_id=? ORDER BY l.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/processes', self.path):
+            return self.rows(db, """SELECT ps.id,ps.sequence,ps.state,
+                                           pt.name AS process_name,
+                                           m.name AS machine_name
+                                    FROM process_steps ps
+                                    JOIN process_types pt ON pt.id=ps.process_id
+                                    LEFT JOIN machines m ON m.id=ps.machine_id
+                                    WHERE ps.job_id=? ORDER BY ps.sequence,ps.id""",
+                             (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/materials', self.path):
+            return self.rows(db, """SELECT m.sku,m.name AS material_name,m.color,
+                                           il.lot_code,il.remaining,
+                                           ma.quantity AS reserved_quantity
+                                    FROM material_allocations ma
+                                    JOIN inventory_lots il ON il.id=ma.lot_id
+                                    JOIN materials m ON m.id=il.material_id
+                                    WHERE ma.job_id=? ORDER BY il.id""",
+                             (int(match[1]),))
         raise LookupError('APIが見つかりません')
 
     def write(self, db):
@@ -100,6 +137,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.confirm_order(db, int(match[1]))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/assign', self.path):
             return self.assign(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/reservations', self.path):
+            return self.reserve_material(db, int(match[1]), data)
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
         raise LookupError('APIが見つかりません')
@@ -143,12 +182,50 @@ class Handler(SimpleHTTPRequestHandler):
         return {'job_id': job}
 
     def assign(self, db, job, data):
+        unapproved = self.query(db, """SELECT 1
+                                       FROM job_lines jl
+                                       WHERE jl.job_id=? AND NOT EXISTS (
+                                           SELECT 1 FROM artwork_files af
+                                           JOIN artwork_reviews ar ON ar.file_id=af.id
+                                           WHERE af.line_id=jl.line_id
+                                             AND ar.decision='approved'
+                                       )
+                                       LIMIT 1""", (job,)).fetchone()
+        if unapproved:
+            raise ValueError('原稿審査が未完了です。審査承認後に制作着手してください')
         owner = int(data.get('owner', 0))
         updated = self.query(db, "UPDATE jobs SET owner_id=?,status='in_progress' WHERE id=?", (owner,job))
         if not updated.rowcount:
             raise LookupError('作業指示が見つかりません')
         self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,'in_progress'))
         return {'id': job}
+
+    def reserve_material(self, db, job, data):
+        if not self.query(db, 'SELECT 1 FROM jobs WHERE id=?', (job,)).fetchone():
+            raise LookupError('作業指示が見つかりません')
+        lot_id = int(data.get('lot', 0))
+        quantity = int(data.get('quantity', 0))
+        if quantity <= 0:
+            raise ValueError('取り置き数は1以上で指定してください')
+        lot = self.query(db, 'SELECT remaining FROM inventory_lots WHERE id=?', (lot_id,)).fetchone()
+        if not lot:
+            raise LookupError('入荷ロットが見つかりません')
+        allocated = self.query(db,
+                               'SELECT COALESCE(SUM(quantity),0) AS quantity FROM material_allocations WHERE lot_id=?',
+                               (lot_id,)).fetchone()['quantity']
+        if allocated + quantity > lot['remaining']:
+            available = lot['remaining'] - allocated
+            raise ValueError(f'取り置き可能数を超えています（ロット残数: {available}）')
+        existing = self.query(db,
+                              'SELECT quantity FROM material_allocations WHERE job_id=? AND lot_id=?',
+                              (job, lot_id)).fetchone()
+        if existing:
+            self.query(db, 'UPDATE material_allocations SET quantity=? WHERE job_id=? AND lot_id=?',
+                       (existing['quantity'] + quantity, job, lot_id))
+        else:
+            self.query(db, 'INSERT INTO material_allocations(job_id,lot_id,quantity) VALUES(?,?,?)',
+                       (job, lot_id, quantity))
+        return {'lot_id': lot_id, 'quantity': quantity}
 
     def deliver(self, db, data):
         job = int(data.get('job', 0))
