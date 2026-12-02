@@ -162,6 +162,10 @@ class Handler(SimpleHTTPRequestHandler):
                                  JOIN order_lines l ON l.order_id=o.id WHERE s.id=? AND l.id=?""",
                           (site, line)).fetchone():
             raise ValueError('この注文をしたお客さまの納品先を選んでください')
+        # #7 残りを超える納品は記録しない
+        row = self.query(db, LINES + ' WHERE l.id=?', (line,)).fetchone()
+        if quantity > row['quantity'] - row['delivered']:
+            raise ValueError(f"納品数({quantity})が残数({row['quantity'] - row['delivered']})を超えています")
         shipment = self.query(db, """INSERT INTO shipments(job_id,site_id,shipped_on,tracking,request_key)
                                      VALUES(?,?,?,?,?)""",
                               (job, int(data.get('site', 0)), str(data.get('shipped_on', '')),
