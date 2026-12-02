@@ -71,7 +71,7 @@ class Handler(SimpleHTTPRequestHandler):
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
                 'products': self.rows(db, 'SELECT id,name FROM products ORDER BY id'),
-                'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
+                                'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' AND active=1 ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
             }
         if self.path == '/api/sales/orders':
