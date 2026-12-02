@@ -70,16 +70,20 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/api/master':
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
-                'products': self.rows(db, 'SELECT id,name FROM products ORDER BY id'),
-                                'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' AND active=1 ORDER BY id"),
+                'products': self.rows(db, 'SELECT id,name FROM products WHERE active=1 ORDER BY id'),
+                'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' AND active=1 ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
             }
         if self.path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
         if self.path == '/api/production/jobs':
-            return self.rows(db, """SELECT j.*,s.name AS owner FROM jobs j
-                                    LEFT JOIN staff s ON s.id=j.owner_id ORDER BY j.id""")
+            # #10 取消済みの注文を含む作業は「取消」で表示
+            return self.rows(db, """SELECT j.id,j.number,j.title,j.owner_id,j.due_on,s.name AS owner,
+                                    CASE WHEN EXISTS(SELECT 1 FROM job_lines jl JOIN order_lines l ON l.id=jl.line_id
+                                         JOIN orders o ON o.id=l.order_id WHERE jl.job_id=j.id AND o.status='cancelled')
+                                         THEN 'cancelled' ELSE j.status END AS status
+                                    FROM jobs j LEFT JOIN staff s ON s.id=j.owner_id ORDER BY j.id""")
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, LINES + ' WHERE l.order_id=? ORDER BY l.id', (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
@@ -162,6 +166,11 @@ class Handler(SimpleHTTPRequestHandler):
             same = self.query(db, 'SELECT id FROM shipments WHERE request_key=?', (key,)).fetchone()
             if same:
                 return {'id': same['id']}
+        # #10 取消済みの注文には納品させない
+        order = self.query(db, """SELECT o.status FROM order_lines l JOIN orders o ON o.id=l.order_id
+                                  WHERE l.id=?""", (line,)).fetchone()
+        if order['status'] == 'cancelled':
+            raise ValueError('取消済みの注文には納品を登録できません')
         # #6 その注文のお客さまの住所だけ
         site = int(data.get('site', 0))
         if not self.query(db, """SELECT 1 FROM sites s JOIN orders o ON o.customer_id=s.customer_id
