@@ -16,7 +16,7 @@ DB = ROOT / 'company.sqlite'
 LOG = logging.getLogger('sql')
 LINES = """
 SELECT l.id,l.label,l.order_id,
-       COALESCE((SELECT rl.quantity FROM revision_lines rl JOIN revisions r ON r.id=rl.revision_id
+       COALESCE((SELECT rl.quantity FROM revision_lines rl JOIN approved_revisions r ON r.id=rl.revision_id
                  WHERE rl.line_id=l.id ORDER BY r.version DESC LIMIT 1),l.quantity) AS quantity,
        COALESCE((SELECT SUM(sl.quantity) FROM shipment_lines sl
                  JOIN shipments s ON s.id=sl.shipment_id WHERE sl.line_id=l.id),0) AS delivered
