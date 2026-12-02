@@ -105,7 +105,7 @@ class Handler(SimpleHTTPRequestHandler):
         raise LookupError('APIが見つかりません')
 
     def create_order(self, db, data):
-        title = str(data.get('title', ''))
+        title = str(data.get('title', '')).strip()
         if not title:
             raise ValueError('件名を入力してください')
         customer = int(data.get('customer', 0))
