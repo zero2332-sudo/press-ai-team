@@ -107,6 +107,10 @@ async function show(row) {
         const processes = await request('/api/production/jobs/' + row.id + '/processes');
         table(el('processes'), ['順序','工程','設備','状態'], processes.map(process =>
             [process.sequence, process.process_name, process.machine_name || '未割当', process.state]));
+        const materials = await request('/api/production/jobs/' + row.id + '/materials');
+        table(el('materials'), ['品名','カラー','SKU','入荷ロット','取り置き数','ロット残数'], materials.map(material =>
+            [material.material_name, material.color, material.sku, material.lot_code,
+             material.reserved_quantity, material.remaining]));
         options(el('deliver'), 'line', items, 'label');
     }
 }

@@ -107,6 +107,15 @@ class Handler(SimpleHTTPRequestHandler):
                                     LEFT JOIN machines m ON m.id=ps.machine_id
                                     WHERE ps.job_id=? ORDER BY ps.sequence,ps.id""",
                              (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/materials', self.path):
+            return self.rows(db, """SELECT m.sku,m.name AS material_name,m.color,
+                                           il.lot_code,il.remaining,
+                                           ma.quantity AS reserved_quantity
+                                    FROM material_allocations ma
+                                    JOIN inventory_lots il ON il.id=ma.lot_id
+                                    JOIN materials m ON m.id=il.material_id
+                                    WHERE ma.job_id=? ORDER BY il.id""",
+                             (int(match[1]),))
         raise LookupError('APIが見つかりません')
 
     def write(self, db):
