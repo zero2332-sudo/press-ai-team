@@ -39,6 +39,7 @@ FROM destinations d JOIN sites s ON s.id=d.site_id
 """
 
 def ensure_schema():
+    # #57 外注の受領日を入れる列がなければ追加する
     with closing(sqlite3.connect(DB.as_uri() + '?mode=rw', uri=True)) as db:
         columns = {row[1] for row in db.execute('PRAGMA table_info(outsourcing)')}
         if 'received_on' not in columns:
@@ -125,7 +126,7 @@ class Handler(SimpleHTTPRequestHandler):
                                           WHERE jl.line_id=d.id AND jl.job_id=?)
                                           ORDER BY d.id,d.site_id""", (job_id,), job_id)
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/outsourcing', path):
-            # #57 外注の受領日を登録・確認する
+            # #57 外注の受領状況
             job_id = int(match[1])
             if not self.query(db, 'SELECT 1 FROM jobs WHERE id=?', (job_id,)).fetchone():
                 raise LookupError('作業指示が見つかりません')
@@ -133,6 +134,37 @@ class Handler(SimpleHTTPRequestHandler):
                                            o.state,o.received_on,v.name AS vendor
                                     FROM outsourcing o LEFT JOIN vendors v ON v.id=o.vendor_id
                                     WHERE o.job_id=? ORDER BY o.id""", (job_id,))
+        # #16 取引条件が未登録の顧客だけ絞り込める顧客一覧
+        if path == '/api/sales/customers':
+            sql = """SELECT c.id,c.code,c.name,t.payment_days,t.tax_mode FROM customers c
+                     LEFT JOIN customer_terms t ON t.customer_id=c.id"""
+            if query.get('noterms') == ['1']:
+                sql += ' WHERE t.id IS NULL'
+            return self.rows(db, sql + ' ORDER BY c.code')
+        # #13 #14 顧客カード(取引条件と連絡先。連絡先は役割で絞り込める)
+        if match := re.fullmatch(r'/api/sales/customers/(\d+)', path):
+            customer = self.query(db, 'SELECT id,code,name FROM customers WHERE id=?', (int(match[1]),)).fetchone()
+            if not customer:
+                raise LookupError('顧客が見つかりません')
+            role = query.get('role', [''])[0]
+            sql, args = 'SELECT name,email,role FROM customer_contacts WHERE customer_id=?', [customer['id']]
+            if role:
+                sql += ' AND role=?'
+                args.append(role)
+            return {
+                'customer': dict(customer),
+                'terms': self.rows(db, 'SELECT payment_days,tax_mode FROM customer_terms WHERE customer_id=?', (customer['id'],)),
+                'contacts': self.rows(db, sql + ' ORDER BY id', args),
+                'roles': [row['role'] for row in self.query(db, """SELECT DISTINCT role FROM customer_contacts
+                                                                    WHERE role IS NOT NULL ORDER BY role""")],
+            }
+        # #17 見積一覧に明細数と合計金額
+        if path == '/api/sales/quotes':
+            return self.rows(db, """SELECT q.id,q.number,q.title,q.expires_on,q.status,c.name AS customer,
+                                    (SELECT COUNT(*) FROM quote_lines ql WHERE ql.quote_id=q.id) AS line_count,
+                                    COALESCE((SELECT SUM(ql.quantity*ql.unit_price) FROM quote_lines ql
+                                              WHERE ql.quote_id=q.id),0) AS total
+                                    FROM quotes q JOIN customers c ON c.id=q.customer_id ORDER BY q.number""")
         raise LookupError('APIが見つかりません')
 
     def line_rows(self, db, where, params, job_id=None):
@@ -158,6 +190,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self.receive_outsourcing(db, int(match[1]), data)
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
+        if match := re.fullmatch(r'/api/sales/customers/(\d+)/terms', self.path):
+            return self.save_terms(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
+            return self.extend_quote(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
 
     def create_order(self, db, data):
@@ -207,6 +243,7 @@ class Handler(SimpleHTTPRequestHandler):
         return {'id': job}
 
     def receive_outsourcing(self, db, outsourcing_id, data):
+        # #57 外注の受領日を登録する(二重登録はエラー)
         received_on = str(data.get('received_on', '')).strip()
         if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', received_on):
             raise ValueError('受領日を入力してください')
@@ -266,6 +303,38 @@ class Handler(SimpleHTTPRequestHandler):
         self.query(db, 'INSERT INTO shipment_lines(shipment_id,line_id,quantity) VALUES(?,?,?)',
                    (shipment,line,quantity))
         return {'id': shipment}
+
+    def save_terms(self, db, customer_id, data):
+        # #15 支払いまでの日数は0以上の整数だけ受け付ける
+        if not self.query(db, 'SELECT 1 FROM customers WHERE id=?', (customer_id,)).fetchone():
+            raise LookupError('顧客が見つかりません')
+        days = str(data.get('payment_days', '')).strip()
+        if not re.fullmatch(r'\d{1,3}', days):
+            raise ValueError('支払いまでの日数は0以上の整数で入力してください')
+        tax = str(data.get('tax_mode', '外税'))
+        if tax not in ('外税', '内税'):
+            raise ValueError('税区分は「外税」か「内税」を選んでください')
+        terms = self.query(db, 'SELECT id FROM customer_terms WHERE customer_id=?', (customer_id,)).fetchone()
+        if terms:
+            self.query(db, 'UPDATE customer_terms SET payment_days=?,tax_mode=? WHERE id=?', (int(days), tax, terms['id']))
+            return {'id': terms['id']}
+        return {'id': self.query(db, 'INSERT INTO customer_terms(customer_id,payment_days,tax_mode) VALUES(?,?,?)',
+                                 (customer_id, int(days), tax)).lastrowid}
+
+    def extend_quote(self, db, quote_id, data):
+        # #18 下書き見積の有効期限だけを後ろに延ばす(見積番号は変えない)
+        quote = self.query(db, 'SELECT * FROM quotes WHERE id=?', (quote_id,)).fetchone()
+        if not quote:
+            raise LookupError('見積が見つかりません')
+        if quote['status'] != 'draft':
+            raise ValueError('期限を延長できるのは下書きの見積だけです')
+        expires = str(data.get('expires_on', ''))
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', expires):
+            raise ValueError('新しい有効期限を日付で入力してください')
+        if quote['expires_on'] and expires <= quote['expires_on']:
+            raise ValueError(f"有効期限は今の期限({quote['expires_on']})より後の日付にしてください")
+        self.query(db, 'UPDATE quotes SET expires_on=? WHERE id=?', (expires, quote_id))
+        return {'id': quote_id, 'number': quote['number'], 'expires_on': expires}
 
 def main():
     parser = argparse.ArgumentParser()

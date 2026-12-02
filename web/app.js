@@ -4,6 +4,7 @@ const el = (id) => document.getElementById(id);
 let current;
 let master;
 let overdueOnly = false;
+let currentCustomer;
 
 async function request(path, data) {
     const options = data === undefined ? {} : {
@@ -39,7 +40,7 @@ function table(target, headers, rows) {
     target.replaceChildren(node);
 }
 
-const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'着手待ち',in_progress:'作業中',done:'完了'};
+const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'着手待ち',in_progress:'作業中',done:'完了',accepted:'受注済み'};
 
 async function show(row) {
     const items = await request(endpoint + '/' + row.id);
@@ -109,6 +110,46 @@ async function refresh() {
     }
 }
 
+// #16 取引条件が未登録の顧客だけ絞り込める顧客一覧
+async function refreshCustomers() {
+    const filter = el('noterms').checked ? '?noterms=1' : '';
+    const customers = await request('/api/sales/customers' + filter);
+    table(el('customers'), ['顧客コード','顧客名','取引条件','カード'], customers.map(customer => {
+        const button = document.createElement('button');
+        button.textContent = '開く';
+        button.onclick = run(() => showCustomer(customer.id));
+        const terms = customer.payment_days == null ? '未登録' : `支払${customer.payment_days}日・${customer.tax_mode}`;
+        return [customer.code, customer.name, terms, button];
+    }));
+}
+
+// #13 #14 顧客カード(取引条件と、役割で絞り込める連絡先)
+async function showCustomer(id) {
+    const role = currentCustomer === id ? el('role').value : '';
+    const card = await request(`/api/sales/customers/${id}` + (role ? '?role=' + encodeURIComponent(role) : ''));
+    currentCustomer = id;
+    el('customer-card').hidden = false;
+    el('customer-name').textContent = `${card.customer.code} ${card.customer.name}`;
+    const terms = card.terms[0];
+    table(el('terms'), ['支払いまでの日数','税区分'],
+        [[terms ? `支払${terms.payment_days}日` : '未登録', terms ? terms.tax_mode : '未登録']]);
+    el('terms-form').elements.payment_days.value = terms ? terms.payment_days : '';
+    if (terms) el('terms-form').elements.tax_mode.value = terms.tax_mode;
+    el('role').replaceChildren(new Option('すべて', ''), ...card.roles.map(name => new Option(name, name)));
+    el('role').value = role;
+    table(el('contacts'), ['名前','メール','役割'], card.contacts.map(contact =>
+        [contact.name, contact.email, contact.role]));
+}
+
+// #17 見積一覧(明細数と合計金額)
+async function refreshQuotes() {
+    const quotes = await request('/api/sales/quotes');
+    table(el('quotes'), ['見積番号','件名','取引先','状態','有効期限','明細数','合計金額'], quotes.map(quote =>
+        [quote.number, quote.title, quote.customer, states[quote.status] ?? quote.status, quote.expires_on,
+         quote.line_count, quote.total.toLocaleString('ja-JP') + '円']));
+    options(el('extend'), 'quote', quotes.filter(quote => quote.status === 'draft'), 'number');
+}
+
 function bind(form, action) {
     form.onsubmit = run(async () => {
         const data = Object.fromEntries(new FormData(form));
@@ -129,6 +170,22 @@ run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});
             await refresh();
         });
+        el('noterms').onchange = run(refreshCustomers);
+        el('role').onchange = run(() => showCustomer(currentCustomer));
+        el('terms-form').onsubmit = run(async () => {
+            await request(`/api/sales/customers/${currentCustomer}/terms`, Object.fromEntries(new FormData(el('terms-form'))));
+            el('message').textContent = '取引条件を保存しました';
+            await showCustomer(currentCustomer);
+            await refreshCustomers();
+        });
+        el('extend').onsubmit = run(async () => {
+            const data = Object.fromEntries(new FormData(el('extend')));
+            const result = await request(`/api/sales/quotes/${data.quote}/extend`, data);
+            el('message').textContent = `${result.number} の有効期限を ${result.expires_on} に延長しました`;
+            await refreshQuotes();
+        });
+        await refreshCustomers();
+        await refreshQuotes();
     } else {
         options(el('assign'), 'owner', master.staff);
         options(el('deliver'), 'site', master.sites, 'label');
