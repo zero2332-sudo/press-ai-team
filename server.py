@@ -156,6 +156,17 @@ class Handler(SimpleHTTPRequestHandler):
         return {'job_id': job}
 
     def assign(self, db, job, data):
+        unapproved = self.query(db, """SELECT 1
+                                       FROM job_lines jl
+                                       WHERE jl.job_id=? AND NOT EXISTS (
+                                           SELECT 1 FROM artwork_files af
+                                           JOIN artwork_reviews ar ON ar.file_id=af.id
+                                           WHERE af.line_id=jl.line_id
+                                             AND ar.decision='approved'
+                                       )
+                                       LIMIT 1""", (job,)).fetchone()
+        if unapproved:
+            raise ValueError('原稿審査が未完了です。審査承認後に制作着手してください')
         owner = int(data.get('owner', 0))
         updated = self.query(db, "UPDATE jobs SET owner_id=?,status='in_progress' WHERE id=?", (owner,job))
         if not updated.rowcount:
