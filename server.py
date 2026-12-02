@@ -88,7 +88,8 @@ class Handler(SimpleHTTPRequestHandler):
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
                 'lots': self.rows(db, """SELECT il.id,il.lot_code,il.remaining,
                                                 m.name AS material_name,
-                                                (il.lot_code || ' - ' || m.name) AS name
+                                                m.sku,m.color,
+                                                (il.lot_code || ' - ' || m.name || ' ' || m.color || ' ' || m.sku) AS name
                                          FROM inventory_lots il
                                          JOIN materials m ON m.id=il.material_id
                                          ORDER BY il.id"""),

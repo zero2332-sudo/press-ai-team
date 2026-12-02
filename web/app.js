@@ -18,6 +18,16 @@ function options(form, key, items, label = 'name') {
     form.elements[key].replaceChildren(...items.map(item => new Option(item[label], item.id)));
 }
 
+function filterLots(form) {
+    const sku = form.elements.material_sku.value.trim().toLowerCase();
+    const color = form.elements.material_color.value.trim().toLowerCase();
+    const matches = master.lots.filter(lot =>
+        (!sku || (lot.sku || '').toLowerCase().includes(sku)) &&
+        (!color || (lot.color || '').toLowerCase().includes(color)));
+    options(form, 'lot', matches);
+    form.elements.lot.disabled = matches.length === 0;
+}
+
 function table(target, headers, rows) {
     const node = document.createElement('table');
     const header = node.createTHead().insertRow();
@@ -168,6 +178,8 @@ run(async () => {
         options(el('assign'), 'owner', master.staff);
         options(el('deliver'), 'site', master.sites, 'label');
         options(el('reserve'), 'lot', master.lots);
+        el('reserve').elements.material_sku.addEventListener('input', () => filterLots(el('reserve')));
+        el('reserve').elements.material_color.addEventListener('input', () => filterLots(el('reserve')));
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bind(el('reserve'), data => request(endpoint + '/' + current.id + '/reservations', data));
         bind(el('deliver'), data => request('/api/production/deliveries', {...data, job: current.id, request_key: crypto.randomUUID()}));
