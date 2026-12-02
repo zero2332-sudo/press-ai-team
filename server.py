@@ -15,12 +15,25 @@ ROOT = Path(__file__).resolve().parent
 DB = ROOT / 'company.sqlite'
 LOG = logging.getLogger('sql')
 LINES = """
-SELECT l.id,l.label,l.order_id,
-       COALESCE((SELECT rl.quantity FROM revision_lines rl JOIN approved_revisions r ON r.id=rl.revision_id
-                 WHERE rl.line_id=l.id ORDER BY r.version DESC LIMIT 1),l.quantity) AS quantity,
+WITH current_lines AS (
+    SELECT l.id,l.label,l.order_id,
+           COALESCE((SELECT rl.quantity FROM revision_lines rl JOIN approved_revisions r ON r.id=rl.revision_id
+                     WHERE rl.line_id=l.id ORDER BY r.version DESC LIMIT 1),l.quantity) AS quantity
+    FROM order_lines l
+), destinations AS (
+    SELECT l.id,l.label,l.order_id,ds.site_id,ds.quantity
+    FROM current_lines l JOIN destination_splits ds ON ds.line_id=l.id
+    UNION ALL
+    SELECT l.id,l.label,l.order_id,o.site_id,l.quantity
+    FROM current_lines l JOIN orders o ON o.id=l.order_id
+    WHERE NOT EXISTS (SELECT 1 FROM destination_splits ds WHERE ds.line_id=l.id)
+)
+SELECT d.id,d.label,d.order_id,d.site_id,s.label AS site,d.quantity,
        COALESCE((SELECT SUM(sl.quantity) FROM shipment_lines sl
-                                  JOIN shipments s ON s.id=sl.shipment_id WHERE sl.line_id=l.id AND s.voided_at IS NULL),0) AS delivered
-FROM order_lines l
+                 JOIN shipments sh ON sh.id=sl.shipment_id
+                 WHERE sl.line_id=d.id AND sh.site_id=d.site_id
+                   AND sh.voided_at IS NULL{shipment_filter}),0) AS delivered
+FROM destinations d JOIN sites s ON s.id=d.site_id
 """
 
 class Handler(SimpleHTTPRequestHandler):
@@ -85,11 +98,21 @@ class Handler(SimpleHTTPRequestHandler):
                                          THEN 'cancelled' ELSE j.status END AS status
                                     FROM jobs j LEFT JOIN staff s ON s.id=j.owner_id ORDER BY j.id""")
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
-            return self.rows(db, LINES + ' WHERE l.order_id=? ORDER BY l.id', (int(match[1]),))
+            return self.line_rows(db, ' WHERE d.order_id=? ORDER BY d.id,d.site_id',
+                                  (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
-            return self.rows(db, LINES + """ JOIN job_lines jl ON jl.line_id=l.id
-                                              WHERE jl.job_id=? ORDER BY l.id""", (int(match[1]),))
+            job_id = int(match[1])
+            return self.line_rows(db, """ WHERE EXISTS (
+                                          SELECT 1 FROM job_lines jl
+                                          WHERE jl.line_id=d.id AND jl.job_id=?)
+                                          ORDER BY d.id,d.site_id""", (job_id,), job_id)
         raise LookupError('APIが見つかりません')
+
+    def line_rows(self, db, where, params, job_id=None):
+        shipment_filter = ' AND sh.job_id=?' if job_id is not None else ''
+        query = LINES.format(shipment_filter=shipment_filter) + where
+        query_params = ((job_id,) if job_id is not None else ()) + params
+        return self.rows(db, query, query_params)
 
     def write(self, db):
         size = int(self.headers.get('Content-Length', '0'))
@@ -178,7 +201,12 @@ class Handler(SimpleHTTPRequestHandler):
                           (site, line)).fetchone():
             raise ValueError('この注文をしたお客さまの納品先を選んでください')
         # #7 残りを超える納品は記録しない
-        row = self.query(db, LINES + ' WHERE l.id=?', (line,)).fetchone()
+        row = self.query(db, """SELECT
+            COALESCE((SELECT rl.quantity FROM revision_lines rl JOIN approved_revisions r ON r.id=rl.revision_id
+                      WHERE rl.line_id=l.id ORDER BY r.version DESC LIMIT 1),l.quantity) AS quantity,
+            COALESCE((SELECT SUM(sl.quantity) FROM shipment_lines sl JOIN shipments s ON s.id=sl.shipment_id
+                      WHERE sl.line_id=l.id AND s.voided_at IS NULL),0) AS delivered
+            FROM order_lines l WHERE l.id=?""", (line,)).fetchone()
         if quantity > row['quantity'] - row['delivered']:
             raise ValueError(f"納品数({quantity})が残数({row['quantity'] - row['delivered']})を超えています")
         shipment = self.query(db, """INSERT INTO shipments(job_id,site_id,shipped_on,tracking,request_key)
