@@ -46,10 +46,10 @@ async function show(row) {
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
-    table(el('lines'), ['明細','確定数','納品済','残数'], items.map(item =>
-        [item.label, item.quantity, item.delivered, (item.quantity - item.delivered) || '未入力']));
+    table(el('lines'), ['明細','納品先','予定数','納品済','残数'], items.map(item =>
+        [item.label, item.site, item.quantity, item.delivered, item.quantity - item.delivered]));
     if (sales) el('confirm').disabled = row.status !== 'draft';
-    else options(el('deliver'), 'line', items, 'label');
+    else options(el('deliver'), 'line', [...new Map(items.map(item => [item.id, item])).values()], 'label');
 }
 
 function run(action) {
