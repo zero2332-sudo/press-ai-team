@@ -89,6 +89,15 @@ class Handler(SimpleHTTPRequestHandler):
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, LINES + """ JOIN job_lines jl ON jl.line_id=l.id
                                               WHERE jl.job_id=? ORDER BY l.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/processes', self.path):
+            return self.rows(db, """SELECT ps.id,ps.sequence,ps.state,
+                                           pt.name AS process_name,
+                                           m.name AS machine_name
+                                    FROM process_steps ps
+                                    JOIN process_types pt ON pt.id=ps.process_id
+                                    LEFT JOIN machines m ON m.id=ps.machine_id
+                                    WHERE ps.job_id=? ORDER BY ps.sequence,ps.id""",
+                             (int(match[1]),))
         raise LookupError('APIが見つかりません')
 
     def write(self, db):

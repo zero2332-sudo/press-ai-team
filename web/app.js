@@ -84,8 +84,14 @@ async function show(row) {
         const customer = master?.customers.find(item => item.id === row.customer_id);
         showCustomerCard('detail-customer', customer);
     }
-    if (sales) el('confirm').disabled = row.status !== 'draft';
-    else options(el('deliver'), 'line', items, 'label');
+    if (sales) {
+        el('confirm').disabled = row.status !== 'draft';
+    } else {
+        const processes = await request('/api/production/jobs/' + row.id + '/processes');
+        table(el('processes'), ['順序','工程','設備','状態'], processes.map(process =>
+            [process.sequence, process.process_name, process.machine_name || '未割当', process.state]));
+        options(el('deliver'), 'line', items, 'label');
+    }
 }
 
 function run(action) {
