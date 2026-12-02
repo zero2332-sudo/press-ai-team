@@ -17,7 +17,7 @@ LOG = logging.getLogger('sql')
 LINES = """
 WITH current_lines AS (
     SELECT l.id,l.label,l.order_id,
-           COALESCE((SELECT rl.quantity FROM revision_lines rl JOIN revisions r ON r.id=rl.revision_id
+           COALESCE((SELECT rl.quantity FROM revision_lines rl JOIN approved_revisions r ON r.id=rl.revision_id
                      WHERE rl.line_id=l.id ORDER BY r.version DESC LIMIT 1),l.quantity) AS quantity
     FROM order_lines l
 ), destinations AS (
@@ -83,16 +83,20 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/api/master':
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
-                'products': self.rows(db, 'SELECT id,name FROM products ORDER BY id'),
-                'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
+                'products': self.rows(db, 'SELECT id,name FROM products WHERE active=1 ORDER BY id'),
+                'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' AND active=1 ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
             }
         if self.path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
         if self.path == '/api/production/jobs':
-            return self.rows(db, """SELECT j.*,s.name AS owner FROM jobs j
-                                    LEFT JOIN staff s ON s.id=j.owner_id ORDER BY j.id""")
+            # #10 取消済みの注文を含む作業は「取消」で表示
+            return self.rows(db, """SELECT j.id,j.number,j.title,j.owner_id,j.due_on,s.name AS owner,
+                                    CASE WHEN EXISTS(SELECT 1 FROM job_lines jl JOIN order_lines l ON l.id=jl.line_id
+                                         JOIN orders o ON o.id=l.order_id WHERE jl.job_id=j.id AND o.status='cancelled')
+                                         THEN 'cancelled' ELSE j.status END AS status
+                                    FROM jobs j LEFT JOIN staff s ON s.id=j.owner_id ORDER BY j.id""")
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.line_rows(db, ' WHERE d.order_id=? ORDER BY d.id,d.site_id',
                                   (int(match[1]),))
@@ -128,7 +132,7 @@ class Handler(SimpleHTTPRequestHandler):
         raise LookupError('APIが見つかりません')
 
     def create_order(self, db, data):
-        title = str(data.get('title', ''))
+        title = str(data.get('title', '')).strip()
         if not title:
             raise ValueError('件名を入力してください')
         customer = int(data.get('customer', 0))
@@ -179,6 +183,32 @@ class Handler(SimpleHTTPRequestHandler):
         quantity = int(data.get('quantity', 0))
         if not self.query(db, 'SELECT 1 FROM job_lines WHERE job_id=? AND line_id=?', (job,line)).fetchone():
             raise ValueError('作業対象の明細を指定してください')
+        # #8 同じ登録が2回届いたら、最初の1件だけ
+        key = str(data.get('request_key', ''))
+        if key:
+            same = self.query(db, 'SELECT id FROM shipments WHERE request_key=?', (key,)).fetchone()
+            if same:
+                return {'id': same['id']}
+        # #10 取消済みの注文には納品させない
+        order = self.query(db, """SELECT o.status FROM order_lines l JOIN orders o ON o.id=l.order_id
+                                  WHERE l.id=?""", (line,)).fetchone()
+        if order['status'] == 'cancelled':
+            raise ValueError('取消済みの注文には納品を登録できません')
+        # #6 その注文のお客さまの住所だけ
+        site = int(data.get('site', 0))
+        if not self.query(db, """SELECT 1 FROM sites s JOIN orders o ON o.customer_id=s.customer_id
+                                 JOIN order_lines l ON l.order_id=o.id WHERE s.id=? AND l.id=?""",
+                          (site, line)).fetchone():
+            raise ValueError('この注文をしたお客さまの納品先を選んでください')
+        # #7 残りを超える納品は記録しない
+        row = self.query(db, """SELECT
+            COALESCE((SELECT rl.quantity FROM revision_lines rl JOIN approved_revisions r ON r.id=rl.revision_id
+                      WHERE rl.line_id=l.id ORDER BY r.version DESC LIMIT 1),l.quantity) AS quantity,
+            COALESCE((SELECT SUM(sl.quantity) FROM shipment_lines sl JOIN shipments s ON s.id=sl.shipment_id
+                      WHERE sl.line_id=l.id AND s.voided_at IS NULL),0) AS delivered
+            FROM order_lines l WHERE l.id=?""", (line,)).fetchone()
+        if quantity > row['quantity'] - row['delivered']:
+            raise ValueError(f"納品数({quantity})が残数({row['quantity'] - row['delivered']})を超えています")
         shipment = self.query(db, """INSERT INTO shipments(job_id,site_id,shipped_on,tracking,request_key)
                                      VALUES(?,?,?,?,?)""",
                               (job, int(data.get('site', 0)), str(data.get('shipped_on', '')),
