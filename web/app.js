@@ -57,6 +57,23 @@ function customerCard(customer) {
         terms.append(term, description);
     }
     node.append(title, terms);
+    if (customer.contacts?.length) {
+        const contactTitle = document.createElement('h4');
+        contactTitle.textContent = '連絡先';
+        const contactList = document.createElement('ul');
+        contactList.className = 'customer-contacts';
+        for (const contact of customer.contacts) {
+            const item = document.createElement('li');
+            const role = contact.role ? `（${contact.role}）` : '';
+            item.textContent = `${contact.name}${role}：${contact.email || 'メール未設定'}`;
+            contactList.append(item);
+        }
+        node.append(contactTitle, contactList);
+    } else {
+        const noContact = document.createElement('p');
+        noContact.textContent = '連絡先：未設定';
+        node.append(noContact);
+    }
     return node;
 }
 

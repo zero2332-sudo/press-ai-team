@@ -3,3 +3,4 @@
 .customer-card{border:1px solid #b9cccc;border-radius:.5rem;padding:.75rem 1rem;background:#f8fbfb;margin-top:.75rem}
 .customer-card h3{margin:0 0 .35rem}.customer-card dl{display:grid;grid-template-columns:auto 1fr;gap:.25rem .75rem;margin:0}
 .customer-card dt{font-weight:600}.customer-card dd{margin:0}
+.customer-card h4{margin:.75rem 0 .25rem}.customer-contacts{margin:0;padding-left:1.25rem}
