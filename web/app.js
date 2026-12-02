@@ -62,11 +62,17 @@ function run(action) {
 
 async function refresh() {
     const rows = await request(endpoint);
-    table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期','詳細'], rows.map(row => {
+    const headers = ['番号','件名',sales ? '取引先' : '担当','状態','納期'];
+    if (!sales) headers.push('未対応の指摘');
+    headers.push('詳細');
+    table(el('list'), headers, rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
         button.onclick = run(() => show(row));
-        return [row.number, row.title, sales ? row.customer : row.owner, states[row.status], row.due_on, button];
+        const values = [row.number, row.title, sales ? row.customer : row.owner, states[row.status], row.due_on];
+        if (!sales) values.push(row.unresolved_findings);
+        values.push(button);
+        return values;
     }));
     if (current) {
         const updated = rows.find(row => row.id === current.id);
