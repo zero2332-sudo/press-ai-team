@@ -70,7 +70,7 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/api/master':
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
-                                'products': self.rows(db, 'SELECT id,name FROM products WHERE active=1 ORDER BY id'),
+                'products': self.rows(db, 'SELECT id,name FROM products ORDER BY id'),
                                 'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' AND active=1 ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
             }
@@ -156,6 +156,12 @@ class Handler(SimpleHTTPRequestHandler):
         quantity = int(data.get('quantity', 0))
         if not self.query(db, 'SELECT 1 FROM job_lines WHERE job_id=? AND line_id=?', (job,line)).fetchone():
             raise ValueError('作業対象の明細を指定してください')
+        # #6 その注文のお客さまの住所だけ
+        site = int(data.get('site', 0))
+        if not self.query(db, """SELECT 1 FROM sites s JOIN orders o ON o.customer_id=s.customer_id
+                                 JOIN order_lines l ON l.order_id=o.id WHERE s.id=? AND l.id=?""",
+                          (site, line)).fetchone():
+            raise ValueError('この注文をしたお客さまの納品先を選んでください')
         shipment = self.query(db, """INSERT INTO shipments(job_id,site_id,shipped_on,tracking,request_key)
                                      VALUES(?,?,?,?,?)""",
                               (job, int(data.get('site', 0)), str(data.get('shipped_on', '')),
