@@ -69,7 +69,11 @@ class Handler(SimpleHTTPRequestHandler):
     def read(self, db):
         if self.path == '/api/master':
             return {
-                'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
+                'customers': self.rows(db, """SELECT c.id,c.name,
+                                                     ct.payment_days,ct.tax_mode
+                                              FROM customers c
+                                              LEFT JOIN customer_terms ct ON ct.customer_id=c.id
+                                              ORDER BY c.name"""),
                 'products': self.rows(db, 'SELECT id,name FROM products ORDER BY id'),
                 'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
@@ -85,6 +89,15 @@ class Handler(SimpleHTTPRequestHandler):
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, LINES + """ JOIN job_lines jl ON jl.line_id=l.id
                                               WHERE jl.job_id=? ORDER BY l.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/processes', self.path):
+            return self.rows(db, """SELECT ps.id,ps.sequence,ps.state,
+                                           pt.name AS process_name,
+                                           m.name AS machine_name
+                                    FROM process_steps ps
+                                    JOIN process_types pt ON pt.id=ps.process_id
+                                    LEFT JOIN machines m ON m.id=ps.machine_id
+                                    WHERE ps.job_id=? ORDER BY ps.sequence,ps.id""",
+                             (int(match[1]),))
         raise LookupError('APIが見つかりません')
 
     def write(self, db):
@@ -143,6 +156,17 @@ class Handler(SimpleHTTPRequestHandler):
         return {'job_id': job}
 
     def assign(self, db, job, data):
+        unapproved = self.query(db, """SELECT 1
+                                       FROM job_lines jl
+                                       WHERE jl.job_id=? AND NOT EXISTS (
+                                           SELECT 1 FROM artwork_files af
+                                           JOIN artwork_reviews ar ON ar.file_id=af.id
+                                           WHERE af.line_id=jl.line_id
+                                             AND ar.decision='approved'
+                                       )
+                                       LIMIT 1""", (job,)).fetchone()
+        if unapproved:
+            raise ValueError('原稿審査が未完了です。審査承認後に制作着手してください')
         owner = int(data.get('owner', 0))
         updated = self.query(db, "UPDATE jobs SET owner_id=?,status='in_progress' WHERE id=?", (owner,job))
         if not updated.rowcount:
