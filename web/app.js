@@ -3,6 +3,7 @@ const endpoint = sales ? '/api/sales/orders' : '/api/production/jobs';
 const el = (id) => document.getElementById(id);
 let current;
 let master;
+let overdueOnly = false;
 
 async function request(path, data) {
     const options = data === undefined ? {} : {
@@ -46,15 +47,16 @@ async function show(row) {
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
-    table(el('lines'), ['明細','確定数','納品済','残数'], items.map(item =>
-        [item.label, item.quantity, item.delivered, (item.quantity - item.delivered) || '未入力']));
+    table(el('lines'), ['明細','納品先','予定数','納品済','残数'], items.map(item =>
+        [item.label, item.site, item.quantity, item.delivered, item.quantity - item.delivered]));
     if (sales) el('confirm').disabled = row.status !== 'draft';
     else {
-        options(el('deliver'), 'line', items, 'label');
+        options(el('deliver'), 'line', [...new Map(items.map(item => [item.id, item])).values()], 'label');
         renderOutsourcing(outsourcing);
     }
 }
 
+// #57 外注の受領日を登録する
 function renderOutsourcing(items) {
     el('outsourcing-section').hidden = items.length === 0;
     table(el('outsourcing'), ['外注先','管理番号','戻り予定日','受領日','受領状態','操作'], items.map(item => {
@@ -93,7 +95,8 @@ function run(action) {
 }
 
 async function refresh() {
-    const rows = await request(endpoint);
+    const path = !sales && overdueOnly ? endpoint + '?filter=outsourcing-overdue' : endpoint;
+    const rows = await request(path);
     table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期','詳細'], rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
@@ -131,6 +134,13 @@ run(async () => {
         options(el('deliver'), 'site', master.sites, 'label');
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bind(el('deliver'), data => request('/api/production/deliveries', {...data, job: current.id, request_key: crypto.randomUUID()}));
+        el('overdue-filter').onclick = run(async () => {
+            overdueOnly = !overdueOnly;
+            el('overdue-filter').setAttribute('aria-pressed', String(overdueOnly));
+            current = undefined;
+            el('detail').hidden = true;
+            await refresh();
+        });
     }
     await refresh();
 })();
