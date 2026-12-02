@@ -42,13 +42,45 @@ const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'
 
 async function show(row) {
     const items = await request(endpoint + '/' + row.id);
+    const outsourcing = sales ? [] : await request(endpoint + '/' + row.id + '/outsourcing');
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
     table(el('lines'), ['明細','確定数','納品済','残数'], items.map(item =>
         [item.label, item.quantity, item.delivered, (item.quantity - item.delivered) || '未入力']));
     if (sales) el('confirm').disabled = row.status !== 'draft';
-    else options(el('deliver'), 'line', items, 'label');
+    else {
+        options(el('deliver'), 'line', items, 'label');
+        renderOutsourcing(outsourcing);
+    }
+}
+
+function renderOutsourcing(items) {
+    el('outsourcing-section').hidden = items.length === 0;
+    table(el('outsourcing'), ['外注先','管理番号','戻り予定日','受領日','受領状態','操作'], items.map(item => {
+        const received = item.received_on !== null || item.state === 'returned';
+        let action = '—';
+        if (!received) {
+            const form = document.createElement('form');
+            const input = document.createElement('input');
+            input.name = 'received_on';
+            input.type = 'date';
+            input.required = true;
+            input.setAttribute('aria-label', '受領日');
+            const button = document.createElement('button');
+            button.textContent = '受領登録';
+            form.append(input, button);
+            form.onsubmit = run(async () => {
+                await request('/api/production/outsourcing/' + item.id + '/receive',
+                    Object.fromEntries(new FormData(form)));
+                el('message').textContent = '受領を登録しました';
+                await show(current);
+            });
+            action = form;
+        }
+        return [item.vendor, item.reference, item.promised_on, item.received_on,
+            received ? '受領済' : '未受領', action];
+    }));
 }
 
 function run(action) {
