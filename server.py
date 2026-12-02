@@ -69,7 +69,11 @@ class Handler(SimpleHTTPRequestHandler):
     def read(self, db):
         if self.path == '/api/master':
             return {
-                'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
+                'customers': self.rows(db, """SELECT c.id,c.name,
+                                                     ct.payment_days,ct.tax_mode
+                                              FROM customers c
+                                              LEFT JOIN customer_terms ct ON ct.customer_id=c.id
+                                              ORDER BY c.name"""),
                 'products': self.rows(db, 'SELECT id,name FROM products ORDER BY id'),
                 'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
