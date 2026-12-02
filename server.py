@@ -85,6 +85,35 @@ class Handler(SimpleHTTPRequestHandler):
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, LINES + """ JOIN job_lines jl ON jl.line_id=l.id
                                               WHERE jl.job_id=? ORDER BY l.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/failed-inspections', self.path):
+            job_id = int(match[1])
+            if not self.query(db, 'SELECT 1 FROM jobs WHERE id=?', (job_id,)).fetchone():
+                raise LookupError('作業指示が見つかりません')
+            rows = self.rows(db, """SELECT qc.id AS check_id,qc.inspected,qc.rejected,
+                                           sr.started_on,sr.ended_on,sr.good_count,pt.name AS process,
+                                           qf.id AS finding_id,qf.finding,qf.resolution
+                                    FROM quality_checks qc
+                                    JOIN step_runs sr ON sr.id=qc.run_id
+                                    JOIN process_steps ps ON ps.id=sr.step_id
+                                    LEFT JOIN process_types pt ON pt.id=ps.process_id
+                                    LEFT JOIN quality_findings qf ON qf.check_id=qc.id
+                                    WHERE ps.job_id=? AND qc.outcome='failed'
+                                    ORDER BY qc.id,qf.id""", (job_id,))
+            inspections = {}
+            for row in rows:
+                if row['check_id'] not in inspections:
+                    inspection = {key: row[key] for key in (
+                        'check_id','inspected','rejected','started_on','ended_on','good_count','process')}
+                    inspection['findings'] = []
+                    inspections[row['check_id']] = inspection
+                inspection = inspections[row['check_id']]
+                if row['finding_id'] is not None:
+                    inspection['findings'].append({
+                        'id': row['finding_id'],
+                        'finding': row['finding'],
+                        'resolution': row['resolution'],
+                    })
+            return list(inspections.values())
         raise LookupError('APIが見つかりません')
 
     def write(self, db):
