@@ -74,6 +74,13 @@ async function refresh() {
     }
 }
 
+async function refreshCustomers() {
+    const filter = el('customer-filter').checked ? '?without_terms=1' : '';
+    const customers = await request('/api/sales/customers' + filter);
+    table(el('customers'), ['顧客コード','顧客名'], customers.map(customer =>
+        [customer.code, customer.name]));
+}
+
 function bind(form, action) {
     form.onsubmit = run(async () => {
         const data = Object.fromEntries(new FormData(form));
@@ -87,6 +94,7 @@ run(async () => {
     master = await request('/api/master');
     el('refresh').onclick = run(refresh);
     if (sales) {
+        el('customer-filter').onchange = run(refreshCustomers);
         options(el('create'), 'customer', master.customers);
         options(el('create'), 'product', master.products);
         bind(el('create'), data => request(endpoint, data));
@@ -94,6 +102,7 @@ run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});
             await refresh();
         });
+        await refreshCustomers();
     } else {
         options(el('assign'), 'owner', master.staff);
         options(el('deliver'), 'site', master.sites, 'label');
