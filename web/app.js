@@ -42,13 +42,42 @@ const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'
 
 async function show(row) {
     const items = await request(endpoint + '/' + row.id);
+    const findings = sales ? [] : await request(endpoint + '/' + row.id + '/findings');
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
     table(el('lines'), ['明細','確定数','納品済','残数'], items.map(item =>
         [item.label, item.quantity, item.delivered, (item.quantity - item.delivered) || '未入力']));
     if (sales) el('confirm').disabled = row.status !== 'draft';
-    else options(el('deliver'), 'line', items, 'label');
+    else {
+        options(el('deliver'), 'line', items, 'label');
+        renderFindings(findings);
+    }
+}
+
+function renderFindings(items) {
+    el('findings-section').hidden = items.length === 0;
+    table(el('findings'), ['指摘','対応内容履歴','対応内容を追記'], items.map(item => {
+        const history = document.createElement('div');
+        history.className = 'resolution-history';
+        history.textContent = item.resolution?.trim() ? item.resolution : '—';
+        const form = document.createElement('form');
+        const input = document.createElement('textarea');
+        input.name = 'addition';
+        input.rows = 2;
+        input.required = true;
+        input.setAttribute('aria-label', '対応内容を追記');
+        const button = document.createElement('button');
+        button.textContent = '追記';
+        form.append(input, button);
+        form.onsubmit = run(async () => {
+            await request(endpoint + '/' + current.id + '/findings/' + item.id + '/resolution',
+                Object.fromEntries(new FormData(form)));
+            await show(current);
+            el('message').textContent = '対応内容を追記しました';
+        });
+        return [item.finding, history, form];
+    }));
 }
 
 function run(action) {

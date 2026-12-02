@@ -85,6 +85,16 @@ class Handler(SimpleHTTPRequestHandler):
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, LINES + """ JOIN job_lines jl ON jl.line_id=l.id
                                               WHERE jl.job_id=? ORDER BY l.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/findings', self.path):
+            job_id = int(match[1])
+            if not self.query(db, 'SELECT 1 FROM jobs WHERE id=?', (job_id,)).fetchone():
+                raise LookupError('作業指示が見つかりません')
+            return self.rows(db, """SELECT qf.id,qf.finding,qf.resolution
+                                    FROM quality_findings qf
+                                    JOIN quality_checks qc ON qc.id=qf.check_id
+                                    JOIN step_runs sr ON sr.id=qc.run_id
+                                    JOIN process_steps ps ON ps.id=sr.step_id
+                                    WHERE ps.job_id=? ORDER BY qf.id""", (job_id,))
         raise LookupError('APIが見つかりません')
 
     def write(self, db):
@@ -100,6 +110,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.confirm_order(db, int(match[1]))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/assign', self.path):
             return self.assign(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/findings/(\d+)/resolution', self.path):
+            return self.append_finding_resolution(db, int(match[1]), int(match[2]), data)
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
         raise LookupError('APIが見つかりません')
@@ -149,6 +161,26 @@ class Handler(SimpleHTTPRequestHandler):
             raise LookupError('作業指示が見つかりません')
         self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,'in_progress'))
         return {'id': job}
+
+    def append_finding_resolution(self, db, job, finding, data):
+        addition = str(data.get('addition', ''))
+        if not addition.strip():
+            raise ValueError('対応内容を入力してください')
+        updated = self.query(db, """UPDATE quality_findings
+                                    SET resolution=CASE
+                                        WHEN resolution IS NULL OR resolution=''
+                                        THEN ?
+                                        ELSE resolution || char(10) || ?
+                                    END
+                                    WHERE id=? AND EXISTS (
+                                        SELECT 1 FROM quality_checks qc
+                                        JOIN step_runs sr ON sr.id=qc.run_id
+                                        JOIN process_steps ps ON ps.id=sr.step_id
+                                        WHERE qc.id=quality_findings.check_id AND ps.job_id=?)""",
+                             (addition, addition, finding, job))
+        if not updated.rowcount:
+            raise LookupError('指摘が見つかりません')
+        return {'id': finding}
 
     def deliver(self, db, data):
         job = int(data.get('job', 0))
